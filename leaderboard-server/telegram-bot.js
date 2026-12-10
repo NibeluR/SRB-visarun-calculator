@@ -7,12 +7,15 @@
 //   3. Once a minute a scheduler checks the date in REMINDER_TZ and, at or
 //      after REMINDER_HOUR, sends the reminders that are due
 //      (by default 3 days before, 1 day before and on the leave day).
+//   4. Each user can pick their own reminder days (7 / 3 / 1 day before,
+//      on the day) or cancel the reminder with inline buttons under the
+//      bot's messages (/status shows them again).
 //
 // Uses long polling (getUpdates), so no webhook, public URL or extra
 // dependency is needed - just the bot token. Data lives in
 // DATA_DIR/telegram.json next to leaderboard.json (same persistent volume).
 //
-// Commands: /start [YYYYMMDD], /status, /stop.
+// Commands: /start [YYYYMMDD], /status (date + settings buttons), /stop.
 
 const fs = require('fs');
 const path = require('path');
@@ -25,6 +28,17 @@ const WEEKDAYS = ['воскресенье', 'понедельник', 'втор�
 // Leave dates further away than this are rejected as bogus (the calculator
 // only ever produces dates up to ~30 days ahead).
 const MAX_DAYS_AHEAD = 45;
+
+// Reminder choices offered as buttons (days before the leave date, 0 = on the day).
+const DAY_OPTIONS = [7, 3, 1, 0];
+
+function dayLabel(d) {
+  return d === 0 ? 'в день выезда' : `за ${pluralDays(d)}`;
+}
+
+function capitalize(text) {
+  return text[0].toUpperCase() + text.slice(1);
+}
 
 function pluralDays(n) {
   const mod10 = n % 10;
@@ -87,7 +101,11 @@ function createTelegramBot(options) {
   } = options;
 
   const dataFile = path.join(dataDir, 'telegram.json');
-  const days = [...new Set(reminderDays)].sort((a, b) => b - a);
+  // Default reminder days for new subscriptions (users can change them).
+  const defaultDays = [...new Set(reminderDays)].filter((d) => DAY_OPTIONS.includes(d)).sort((a, b) => b - a);
+  // Every point in time the scheduler tracks, enabled or not.
+  const allDays = [...new Set([...DAY_OPTIONS, ...defaultDays])].sort((a, b) => b - a);
+  const daysOf = (sub) => (Array.isArray(sub.days) ? sub.days : defaultDays);
   let state = { offset: 0, subscriptions: {} };
   let stopped = false;
   let tickTimer = null;
@@ -132,9 +150,11 @@ function createTelegramBot(options) {
     return data.result;
   }
 
-  async function send(chatId, text) {
+  async function send(chatId, text, replyMarkup) {
     try {
-      await api('sendMessage', { chat_id: chatId, text, disable_web_page_preview: true });
+      const body = { chat_id: chatId, text, disable_web_page_preview: true };
+      if (replyMarkup) body.reply_markup = replyMarkup;
+      await api('sendMessage', body);
       return true;
     } catch (err) {
       // 403: the user blocked the bot / deleted the chat - nothing more to send.
@@ -149,10 +169,93 @@ function createTelegramBot(options) {
     }
   }
 
-  function scheduleText() {
-    const parts = days.map((d) => (d === 0 ? 'в день выезда' : `за ${pluralDays(d)}`));
+  // --- settings message (text + inline buttons) -------------------------
+  function today() {
+    return zonedNow(now(), timeZone).date;
+  }
+
+  function renderSettings(sub, header) {
+    const left = daysBetween(today(), sub.leaveDate);
+    const enabled = daysOf(sub);
     const hh = String(reminderHour).padStart(2, '0');
-    return `Напомню ${parts.join(', ')} в ${hh}:00 (время Сербии).`;
+    // Only reminders that can still happen are worth showing or toggling.
+    const stillPossible = (d) => d < left || (d === left && !sub.sent.includes(d));
+    const upcoming = enabled.filter(stillPossible);
+    const options = DAY_OPTIONS.filter(stillPossible);
+    const lines = [];
+    if (header) lines.push(header);
+    lines.push(`Дата выезда из Сербии: ${formatRuDate(sub.leaveDate)}.`);
+    lines.push(left <= 0 ? 'Выезд сегодня!' : `Осталось: ${pluralDays(left)}.`);
+    lines.push('');
+    if (upcoming.length) {
+      lines.push(`🔔 Напомню ${upcoming.map(dayLabel).join(', ')} в ${hh}:00 (время Сербии).`);
+    } else {
+      lines.push(options.length ? '🔕 Все напоминания выключены.' : '🔕 Напоминаний больше не будет.');
+    }
+    if (options.length) lines.push('Нажмите на кнопку, чтобы включить или выключить напоминание:');
+
+    const choices = options.map((d) => ({
+      text: `${enabled.includes(d) ? '✅' : '⬜️'} ${capitalize(dayLabel(d))}`,
+      callback_data: `t:${d}`
+    }));
+    const rows = [];
+    for (let i = 0; i < choices.length; i += 2) rows.push(choices.slice(i, i + 2));
+    rows.push([{ text: '❌ Отменить напоминание', callback_data: 'cancel' }]);
+    rows.push([{ text: '📅 Изменить дату на сайте', url: siteUrl }]);
+    return { text: lines.join('\n'), reply_markup: { inline_keyboard: rows } };
+  }
+
+  async function editOrIgnore(chatId, messageId, text, replyMarkup) {
+    try {
+      const body = { chat_id: chatId, message_id: messageId, text, disable_web_page_preview: true };
+      if (replyMarkup) body.reply_markup = replyMarkup;
+      await api('editMessageText', body);
+    } catch (err) {
+      // "message is not modified" and edits of very old messages are harmless.
+      if (err.code !== 400) log.error('Telegram: editMessageText failed:', err.message);
+    }
+  }
+
+  async function handleCallback(cq) {
+    if (!cq || !cq.message || !cq.message.chat) return;
+    const chatId = String(cq.message.chat.id);
+    const messageId = cq.message.message_id;
+    const data = String(cq.data || '');
+    const sub = state.subscriptions[chatId];
+    let notice = '';
+
+    if (!sub) {
+      notice = 'Напоминание уже отменено';
+      if (data !== 'settings') await editOrIgnore(chatId, messageId,
+        `Напоминаний нет. Чтобы включить, рассчитайте дату на сайте и нажмите колокольчик:\n${siteUrl}`);
+    } else if (data === 'settings') {
+      // From a reminder message: keep the reminder, post the settings below it.
+      const view = renderSettings(sub);
+      await send(chatId, view.text, view.reply_markup);
+    } else if (data === 'cancel') {
+      delete state.subscriptions[chatId];
+      await save();
+      notice = 'Напоминание отменено';
+      await editOrIgnore(chatId, messageId,
+        `❌ Напоминание о выезде ${formatRuDate(sub.leaveDate)} отменено.\n\nЧтобы включить снова, нажмите колокольчик на сайте:\n${siteUrl}`);
+    } else if (/^t:\d+$/.test(data)) {
+      const d = Number(data.slice(2));
+      if (DAY_OPTIONS.includes(d)) {
+        const enabled = new Set(daysOf(sub));
+        if (enabled.has(d)) enabled.delete(d); else enabled.add(d);
+        sub.days = [...enabled].sort((a, b) => b - a);
+        await save();
+        notice = `${capitalize(dayLabel(d))}: ${enabled.has(d) ? 'включено' : 'выключено'}`;
+        const view = renderSettings(sub);
+        await editOrIgnore(chatId, messageId, view.text, view.reply_markup);
+      }
+    }
+
+    try {
+      await api('answerCallbackQuery', { callback_query_id: cq.id, text: notice });
+    } catch (err) {
+      // Expired callback (older than ~15 min) - nothing to do.
+    }
   }
 
   // --- commands ----------------------------------------------------------
@@ -180,16 +283,19 @@ function createTelegramBot(options) {
         return;
       }
       // Reminders for "now or already past" are covered by this confirmation.
-      const sent = days.filter((d) => d >= left);
-      state.subscriptions[chatId] = { leaveDate, sent, createdAt: now().toISOString() };
+      // A new date replaces the old one but keeps the user's chosen days.
+      const prev = state.subscriptions[chatId];
+      const sub = {
+        leaveDate,
+        days: prev && Array.isArray(prev.days) ? prev.days : [...defaultDays],
+        sent: allDays.filter((d) => d >= left),
+        createdAt: now().toISOString()
+      };
+      state.subscriptions[chatId] = sub;
       await save();
 
-      const leftText = left === 0 ? 'Выезд сегодня!' : `Осталось: ${pluralDays(left)}.`;
-      const upcoming = days.some((d) => d < left);
-      await send(chatId,
-        `✅ Готово! Дата выезда из Сербии: ${formatRuDate(leaveDate)}.\n${leftText}\n\n` +
-        (upcoming ? `${scheduleText()}\n` : '') +
-        'Новая дата заменит старую. /status — текущая дата, /stop — отключить напоминания.');
+      const view = renderSettings(sub, '✅ Готово!');
+      await send(chatId, view.text, view.reply_markup);
       return;
     }
 
@@ -200,14 +306,13 @@ function createTelegramBot(options) {
       return;
     }
 
-    if (cmd === '/status') {
+    if (cmd === '/status' || cmd === '/settings') {
       const sub = state.subscriptions[chatId];
       if (!sub) {
         await send(chatId, `Напоминаний нет. Настроить можно на сайте:\n${siteUrl}`);
       } else {
-        const left = daysBetween(zonedNow(now(), timeZone).date, sub.leaveDate);
-        await send(chatId, `Дата выезда: ${formatRuDate(sub.leaveDate)}. ` +
-          (left <= 0 ? 'Выезд сегодня!' : `Осталось: ${pluralDays(left)}.`));
+        const view = renderSettings(sub);
+        await send(chatId, view.text, view.reply_markup);
       }
       return;
     }
@@ -217,11 +322,11 @@ function createTelegramBot(options) {
         delete state.subscriptions[chatId];
         await save();
       }
-      await send(chatId, 'Напоминания отключены. Чтобы включить снова, нажмите колокольчик на сайте.');
+      await send(chatId, '❌ Напоминание отменено. Чтобы включить снова, нажмите колокольчик на сайте.');
       return;
     }
 
-    await send(chatId, 'Команды: /status — дата выезда, /stop — отключить напоминания.');
+    await send(chatId, 'Команды: /status — дата выезда и выбор дней напоминаний, /stop — отменить напоминание.');
   }
 
   // --- scheduler ---------------------------------------------------------
@@ -239,7 +344,8 @@ function createTelegramBot(options) {
           changed = true;
           continue;
         }
-        for (const d of days) {
+        const enabled = daysOf(sub);
+        for (const d of allDays) {
           if (sub.sent.includes(d)) continue;
           if (left < d) {
             // Missed (e.g. server was down that day) - don't send a wrong
@@ -247,12 +353,15 @@ function createTelegramBot(options) {
             sub.sent.push(d);
             changed = true;
           } else if (left === d && hour >= reminderHour) {
+            // Marked as done even if this day is switched off, so turning it
+            // on later the same day doesn't fire a late duplicate.
+            sub.sent.push(d);
+            changed = true;
+            if (!enabled.includes(d)) continue;
             const text = d === 0
               ? `🛂 Сегодня, ${formatRuDate(sub.leaveDate)}, последний день — нужно выехать из Сербии.`
               : `⏰ Напоминание: через ${pluralDays(d)}, ${formatRuDate(sub.leaveDate)}, нужно выехать из Сербии.`;
-            sub.sent.push(d);
-            changed = true;
-            await send(chatId, text);
+            await send(chatId, text, { inline_keyboard: [[{ text: '⚙️ Настроить напоминания', callback_data: 'settings' }]] });
           }
         }
         // Everything sent - keep it until the leave date passes so /status works.
@@ -275,13 +384,14 @@ function createTelegramBot(options) {
         const updates = await api('getUpdates', {
           offset: state.offset,
           timeout: pollTimeoutSec,
-          allowed_updates: ['message']
+          allowed_updates: ['message', 'callback_query']
         }, abort.signal);
         backoff = 1000;
         for (const update of updates) {
           state.offset = update.update_id + 1;
           try {
-            await handleMessage(update.message);
+            if (update.callback_query) await handleCallback(update.callback_query);
+            else await handleMessage(update.message);
           } catch (err) {
             log.error('Telegram: failed to handle update:', err.message);
           }
@@ -302,7 +412,7 @@ function createTelegramBot(options) {
     async start() {
       try {
         const me = await api('getMe');
-        log.log(`Telegram bot @${me.username} started (reminders at ${reminderHour}:00 ${timeZone}, days: ${days.join(',')}).`);
+        log.log(`Telegram bot @${me.username} started (reminders at ${reminderHour}:00 ${timeZone}, default days: ${defaultDays.join(',')}).`);
         // getUpdates doesn't work while a webhook is set.
         await api('deleteWebhook', { drop_pending_updates: false });
       } catch (err) {
@@ -320,6 +430,7 @@ function createTelegramBot(options) {
     // exposed for tests / health
     tick,
     handleMessage,
+    handleCallback,
     getState: () => state,
     subscriberCount: () => Object.keys(state.subscriptions).length
   };

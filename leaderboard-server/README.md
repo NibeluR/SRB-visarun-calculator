@@ -33,8 +33,12 @@ How it works:
    `REMINDER_HOUR` it sends due reminders (default: 3 days before, 1 day
    before and on the day). A reminder missed because the server was down
    that day is skipped rather than sent late with the wrong day count.
-4. Users can send `/status` or `/stop`. Users who block the bot are
-   removed automatically; subscriptions are deleted after the leave date.
+4. Under the confirmation (and under `/status`) there are inline buttons:
+   each user can switch reminders on/off for 7 days, 3 days, 1 day before
+   and the leave day, or cancel the reminder. `/stop` also cancels. A new
+   date from the site keeps the user's chosen days. Users who block the
+   bot are removed automatically; subscriptions are deleted after the
+   leave date.
 
 Uses long polling (`getUpdates`), so no webhook or extra URL is needed.
 Run only **one** instance - two pollers on the same token conflict
@@ -46,8 +50,9 @@ Environment variables:
 - `TELEGRAM_BOT_TOKEN` - token from @BotFather.
 - `REMINDER_TZ` - default `Europe/Belgrade`.
 - `REMINDER_HOUR` - default `9`.
-- `REMINDER_DAYS` - default `3,1,0` (0 = the leave day). If you change
-  it, also update the note in the bell popup in `index.html`.
+- `REMINDER_DAYS` - days switched on for new users, default `3,1,0`
+  (0 = the leave day; allowed values 7, 3, 1, 0). If you change it, also
+  update the note in the bell popup in `index.html`.
 - `SITE_URL` - default `https://srb-visa-calculator.pages.dev/`.
 
 On the site, set `window.TELEGRAM_BOT_USERNAME` in `index.html` to the

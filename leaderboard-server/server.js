@@ -39,7 +39,7 @@
 //   TELEGRAM_BOT_TOKEN - token from @BotFather. Unset = bot disabled.
 //   REMINDER_TZ        - time zone for reminders (default Europe/Belgrade)
 //   REMINDER_HOUR      - hour reminders are sent at (default 9)
-//   REMINDER_DAYS      - days before the leave date to remind, comma
+//   REMINDER_DAYS      - reminder days on by default for new users, comma
 //                        separated (default "3,1,0"; 0 = on the day)
 //   SITE_URL           - calculator URL the bot links back to
 //
