@@ -598,6 +598,8 @@ p {
     padding: 20px;
     border-radius: 10px;
     text-align: center;
+    max-width: 90%;
+    box-sizing: border-box;
 }
 
 /* Style for the buttons */
@@ -622,6 +624,43 @@ p {
 .overlay-download {
     background-color: #4CAF50;
     color: white;
+}
+
+.overlay-options {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+/* Same width for every choice in the reminder popup (overrides the
+   generic button width of 50% / 75% on mobile) */
+.overlay-content .overlay-button {
+    display: block;
+    width: 240px;
+    max-width: 100%;
+    box-sizing: border-box;
+    margin: 8px auto;
+    font-size: 16px;
+}
+
+.overlay-telegram {
+    display: inline-block;
+    background-color: #229ED9;
+    color: white;
+    text-decoration: none;
+    line-height: normal;
+}
+
+.overlay-telegram:hover {
+    background-color: #1a85b8;
+}
+
+.overlay-note {
+    text-align: center;
+    max-width: 320px;
+    margin: 4px auto 6px;
+    font-size: 13px;
+    color: #666;
 }
 
 .overlay-game {

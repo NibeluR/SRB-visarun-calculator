@@ -34,6 +34,15 @@
 //                     100), so a fresh/interrupted run doesn't clutter
 //                     the leaderboard.
 //
+// Telegram reminder bot (optional - disabled unless the token is set, see
+// telegram-bot.js for the flow):
+//   TELEGRAM_BOT_TOKEN - token from @BotFather. Unset = bot disabled.
+//   REMINDER_TZ        - time zone for reminders (default Europe/Belgrade)
+//   REMINDER_HOUR      - hour reminders are sent at (default 9)
+//   REMINDER_DAYS      - days before the leave date to remind, comma
+//                        separated (default "3,1,0"; 0 = on the day)
+//   SITE_URL           - calculator URL the bot links back to
+//
 // Name rules: a submitted name must contain at least one letter (any
 // language) - so "12345" or "----" are rejected - and must not look like
 // a link (http://, www., or a bare domain like foo.com). This is a plain
@@ -45,6 +54,7 @@ const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
+const { createTelegramBot } = require('./telegram-bot');
 
 const app = express();
 
@@ -168,10 +178,23 @@ function getClientIp(req) {
   return req.socket.remoteAddress || 'unknown';
 }
 
+// --- Telegram reminder bot ---------------------------------------------
+const telegramBot = process.env.TELEGRAM_BOT_TOKEN
+  ? createTelegramBot({
+      token: process.env.TELEGRAM_BOT_TOKEN.trim(),
+      dataDir: DATA_DIR,
+      timeZone: process.env.REMINDER_TZ || 'Europe/Belgrade',
+      reminderHour: parseInt(process.env.REMINDER_HOUR || '9', 10),
+      reminderDays: (process.env.REMINDER_DAYS || '3,1,0')
+        .split(',').map((d) => parseInt(d, 10)).filter((d) => Number.isInteger(d) && d >= 0),
+      siteUrl: process.env.SITE_URL || 'https://srb-visa-calculator.pages.dev/'
+    })
+  : null;
+
 // --- Routes -------------------------------------------------------------
 
 app.get('/health', (req, res) => {
-  res.json({ ok: true });
+  res.json({ ok: true, telegram: telegramBot ? 'enabled' : 'disabled' });
 });
 
 app.get('/', (req, res) => {
@@ -278,4 +301,9 @@ app.listen(PORT, () => {
   console.log(`Leaderboard server listening on port ${PORT}`);
   console.log(`Data file: ${DATA_FILE}`);
   console.log(`Allowed origin: ${ALLOWED_ORIGIN}`);
+  if (telegramBot) {
+    telegramBot.start();
+  } else {
+    console.log('Telegram bot disabled (TELEGRAM_BOT_TOKEN not set).');
+  }
 });

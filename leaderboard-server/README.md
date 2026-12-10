@@ -14,7 +14,44 @@ Serbia Visarun Calculator site.
   the entry and returns `{ success, bestScore, message, top }`. Rejected
   with `400` if the name is empty of letters (e.g. `"12345"`) or looks
   like a link (`http://...`, `www...`, or a bare domain like `foo.com`).
-- `GET /health` - `{ "ok": true }`, for uptime checks.
+- `GET /health` - `{ "ok": true, "telegram": "enabled" | "disabled" }`, for uptime checks.
+
+## Telegram reminder bot (optional)
+
+The same service can run a Telegram bot that reminds users about their
+leave date. It is off until `TELEGRAM_BOT_TOKEN` is set, so the
+leaderboard works the same without it. Code: `telegram-bot.js`.
+
+How it works:
+
+1. On the site, the bell popup has a "Telegram" button linking to
+   `https://t.me/<bot>?start=YYYYMMDD` (the calculated leave date).
+2. The user presses Start; the bot saves their chat id + leave date in
+   `DATA_DIR/telegram.json` and replies with a confirmation. A new date
+   replaces the old one.
+3. Every minute the server checks the date in `REMINDER_TZ`; at or after
+   `REMINDER_HOUR` it sends due reminders (default: 3 days before, 1 day
+   before and on the day). A reminder missed because the server was down
+   that day is skipped rather than sent late with the wrong day count.
+4. Users can send `/status` or `/stop`. Users who block the bot are
+   removed automatically; subscriptions are deleted after the leave date.
+
+Uses long polling (`getUpdates`), so no webhook or extra URL is needed.
+Run only **one** instance - two pollers on the same token conflict
+(during a redeploy you may see a few `409` errors in the logs while the
+old container shuts down; they stop on their own).
+
+Environment variables:
+
+- `TELEGRAM_BOT_TOKEN` - token from @BotFather.
+- `REMINDER_TZ` - default `Europe/Belgrade`.
+- `REMINDER_HOUR` - default `9`.
+- `REMINDER_DAYS` - default `3,1,0` (0 = the leave day). If you change
+  it, also update the note in the bell popup in `index.html`.
+- `SITE_URL` - default `https://srb-visa-calculator.pages.dev/`.
+
+On the site, set `window.TELEGRAM_BOT_USERNAME` in `index.html` to the
+bot's username; while it's empty the Telegram option is hidden.
 
 ## Running locally
 

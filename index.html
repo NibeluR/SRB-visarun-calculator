@@ -129,7 +129,12 @@
         // Save event details (reminder is set for 9:00 AM on the deadline day)
         const eventStartDate = new Date(leaveDate);
         eventStartDate.setHours(9, 0, 0, 0);
+        // YYYYMMDD of the leave date - passed to the Telegram bot as /start param
+        const leaveDateKey = leaveDate.getFullYear().toString() +
+            String(leaveDate.getMonth() + 1).padStart(2, "0") +
+            String(leaveDate.getDate()).padStart(2, "0");
         window.eventDetails = {
+            leaveDateKey: leaveDateKey,
             title: "Визаран - обновление визового срока",
             description: "Вы запланировали выезд из страны на " + leaveDate.toDateString(),
             location: "Сербия",
@@ -145,7 +150,7 @@
 
     <div class="buttons-container">
       <button id="countbutton" onclick="calculateDays()">Расcчитать</button>
-      <button class="bi bi-bell-fill" id="notificationButton" style="display: none;" onclick="showOverlay()" title="Добавить оповещение в Календарь"></button>
+      <button class="bi bi-bell-fill" id="notificationButton" style="display: none;" onclick="showOverlay()" title="Напомнить о дате выезда"></button>
     </div>
 
     <!-- Promo partner link
@@ -367,8 +372,12 @@
 
   <div class="overlay-container" id="overlay">
     <div class="overlay-content">
-      <p>Сохранить событие для календаря?</p>
-      <button class="overlay-button overlay-download" id="EventDownload" onclick="downloadEventICS()">Сохранить</button>
+      <p>Как напомнить о дате выезда?</p>
+      <div class="overlay-options">
+        <button class="overlay-button overlay-download" id="EventDownload" onclick="downloadEventICS()">📅 Файл календаря</button>
+        <a class="overlay-button overlay-telegram" id="telegramReminderLink" href="#" target="_blank" rel="noopener" onclick="onTelegramReminderClick()" style="display: none;">✈️ Telegram</a>
+      </div>
+      <p class="overlay-note" id="telegramReminderNote" style="display: none;">Telegram-бот напомнит за 3 дня, за 1 день и в день выезда. Сохраняется только ваш Telegram ID и дата.</p>
       <button class="overlay-button overlay-close" onclick="closeOverlay()">Отмена</button>
     </div>
   </div>
@@ -424,8 +433,29 @@ END:VEVENT
 END:VCALENDAR`;
     }
 
+    // Username of the reminder bot from @BotFather, without "@".
+    // Leave empty to hide the Telegram option.
+    window.TELEGRAM_BOT_USERNAME = "srbvisarun_notifications_bot";
+
     function showOverlay() {
+      const tgLink = document.getElementById("telegramReminderLink");
+      const tgNote = document.getElementById("telegramReminderNote");
+      const bot = (window.TELEGRAM_BOT_USERNAME || "").replace(/^@/, "");
+      if (bot && window.eventDetails && window.eventDetails.leaveDateKey) {
+        tgLink.href = "https://t.me/" + encodeURIComponent(bot) + "?start=" + window.eventDetails.leaveDateKey;
+        tgLink.style.display = "";
+        tgNote.style.display = "";
+      } else {
+        tgLink.style.display = "none";
+        tgNote.style.display = "none";
+      }
       document.getElementById("overlay").style.display = "flex";
+    }
+
+    function onTelegramReminderClick() {
+      // Let the link open Telegram, then close the popup and explain the next step.
+      closeOverlay();
+      showToast("Откройте чат с ботом и нажмите «Запустить» / Start — бот пришлёт подтверждение.", 6000);
     }
 
     function closeOverlay() {
